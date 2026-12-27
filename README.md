@@ -32,3 +32,5 @@ python tools/research_figures/generate_research_figures.py --root .
 ```
 
 Panduan pipeline: [overview](docs/overview.md), [teknis](docs/technical.md), dan [nonteknis](docs/non-technical.md).
+
+Panduan setup dan menjalankan pipeline: [HOW_TO_RUN.md](HOW_TO_RUN.md). Instal dependensi utama dari `requirements.txt` di root.
