@@ -204,7 +204,7 @@ Untuk contoh di atas gunakan `input_field="label"` dan `value_map={"0": 0, "1": 
 
 Pencocokan nilai label mengabaikan spasi tepi dan kapitalisasi. Pemetaan harus eksplisit ke integer **0 = benign, 1 = malicious/attack**. Nilai boolean perlu mapping seperti `{"false": 0, "true": 1}` jika itu yang benar untuk data tersebut. Label multikelas perlu keputusan pemetaan sendiri sebelum memakai pipeline biner ini.
 
-Field hilang, null, nilai tidak dipetakan, atau tipe label yang tidak didukung menyebabkan **error dengan nomor baris**, bukan otomatis dianggap benign. Error dapat terjadi setelah sebagian ekspor ditulis; jangan menyerahkan hasil run gagal sebagai dataset final.
+Field hilang, null, nilai tidak dipetakan, atau tipe label yang tidak didukung menyebabkan **error dengan nomor baris**, bukan otomatis dianggap benign. Error dapat terjadi setelah sebagian ekspor ditulis; jangan menggunakan hasil run gagal sebagai dataset final.
 
 Input CSV/Parquet, label pada file terpisah, label berdasarkan folder, atau pencocokan ground-truth melalui waktu/flow **belum didukung oleh perubahan ini**. Jika bentuk dataset baru seperti itu, diperlukan adapter setelah formatnya diketahui. Script splitter juga perlu diperiksa bila label ditambahkan sebelum split: label harus tetap ikut pada tiap record yang masuk fase 8.
 
@@ -360,13 +360,13 @@ outputs_test/
 
 Artefak detail fase berada di direktori kerja. Karena `archive_app_outputs_after_app=False`, jangan menganggap seluruh file fase otomatis tersedia di `outputs_test/<app>/`. Ringkasan menyimpan status dan referensi artefak; keberadaan direktori saja belum membuktikan fasenya berhasil karena pipeline menyiapkan direktori fase lebih dahulu.
 
-### 5.1 Hasil utama untuk tim feature extraction, engineering, dan selection
+### 5.1 Hasil feature extraction, engineering, dan selection
 
 Semua path berikut relatif terhadap root proyek dan mengikuti konfigurasi default. Ganti `<app>` dengan `ssh`, `http`, `tls`, atau `dns` sesuai run. Aplikasi default sekarang SSH; hasil HTTP/TLS baru dibuat jika aplikasi tersebut dipilih dan run berhasil.
 
 **Folder acuan:** `work_test/apps/<app>/outputs/`.
 
-| Kebutuhan tim | File/folder yang diserahkan | Makna |
+| Hasil | Lokasi file | Makna |
 | --- | --- | --- |
 | Dataset setelah preprocessing | `phase8/train.csv`, `phase8/test.csv` | Dataset hasil ekstraksi, engineering, penerapan label/policy, dan split; default CSV tanpa kompresi |
 | Struktur dan peran kolom | `phase8/schema.json`, `phase8/feature_roles.json` | Penjelasan struktur ekspor dan peran kolom; tidak semua kolom ekspor merupakan predictor |
@@ -383,7 +383,7 @@ Sebagian artefak mempunyai versi nama berawalan fase/aplikasi dan alias pendek. 
 
 ### 5.2 Contoh lokasi dataset dan fitur terpilih
 
-Jika `selected_apps = ["http", "tls"]`, hasil yang dicari tim lain adalah:
+Jika `selected_apps = ["http", "tls"]`, hasilnya berada di:
 
 ```text
 work_test/apps/
@@ -409,7 +409,7 @@ work_test/apps/
 
 Ini adalah lokasi yang akan digunakan source, bukan pernyataan bahwa dataset sudah tersedia. Keberadaan hasil perlu diperiksa setelah run selesai. Jika `internal_work_root` diubah, ganti awalan `work_test/` sesuai konfigurasi. Format/kompresi ekspor yang diubah juga mengubah ekstensi dataset.
 
-### 5.3 Cara tim lain memakai hasil MI/RFE
+### 5.3 Menggunakan hasil MI/RFE
 
 1. Ambil `phase8/train.csv` dan `phase8/test.csv` dari aplikasi dan run yang sama.
 2. Baca `target_column` dalam `phase12/selected_features.json`; default saat ini `Target_refined`.
@@ -417,7 +417,7 @@ Ini adalah lokasi yang akan digunakan source, bukan pernyataan bahwa dataset sud
 4. Cocokkan daftar tersebut dengan kontrak fase 11 dan kolom dataset. Hentikan jika ada kolom terpilih yang hilang atau artefak tidak cocok; jangan diam-diam mengganti daftar fitur.
 5. Jika training membutuhkan imputasi, scaling, atau transformasi tambahan, fit hanya pada train dan gunakan hasil fit yang sama pada test.
 
-**Fase 12 tidak mengekspor dataset hasil subset MI/RFE.** Dataset utama tetap di fase 8; tim penerima melakukan pemilihan kolom memakai JSON. Jangan mengirim `visualization_sample.csv` atau `corr_leak_sample.csv` sebagai pengganti dataset penuh. Jangan memakai seluruh kolom CSV sebagai predictor: ekspor dapat memuat target, identifier, atau kolom audit yang tidak diizinkan untuk modeling.
+**Fase 12 tidak mengekspor dataset hasil subset MI/RFE.** Dataset utama tetap di fase 8; pemilihan kolom dilakukan berdasarkan JSON. `visualization_sample.csv` dan `corr_leak_sample.csv` merupakan sampel, bukan dataset penuh. Jangan memakai seluruh kolom CSV sebagai predictor: ekspor dapat memuat target, identifier, atau kolom audit yang tidak diizinkan untuk modeling.
 
 Seleksi fase 12 memakai sampel train dan tidak memakai test untuk memilih fitur. `recommended_default="MI"` adalah rekomendasi yang ditulis source, bukan bukti bahwa MI pasti terbaik untuk setiap aplikasi.
 
@@ -425,19 +425,9 @@ Seleksi fase 12 memakai sampel train dan tidak memakai test untuk memilih fitur.
 
 MI/RFE memilih nama fitur asli. PCA membentuk komponen baru dari sejumlah kolom input. Key `PCA_feature_columns` dan `feature_sets.json` bagian PCA menjelaskan **fitur input**, bukan daftar kolom komponen PCA yang sudah ada di CSV fase 8.
 
-Untuk memakai transformasi PCA yang sama, tim penerima memerlukan objek PCA/scaler yang telah di-fit, urutan kolom input yang sama, dan penanganan numeric/missing/nonfinite yang sesuai source. Baca metadata dan periksa isi bundle joblib; JSON saja tidak menyimpan seluruh transformasi terlatih. Jika bundle tidak berhasil disimpan atau tidak sesuai, transformasi yang identik belum dapat dijamin; lakukan fitting ulang hanya pada train dan dokumentasikan sebagai fitting ulang.
+Untuk memakai transformasi PCA yang sama, diperlukan objek PCA/scaler yang telah di-fit, urutan kolom input yang sama, dan penanganan numeric/missing/nonfinite yang sesuai source. Baca metadata dan periksa isi bundle joblib; JSON saja tidak menyimpan seluruh transformasi terlatih. Jika bundle tidak berhasil disimpan atau tidak sesuai, transformasi yang identik belum dapat dijamin; lakukan fitting ulang hanya pada train dan dokumentasikan sebagai fitting ulang.
 
 Fase 12 juga tidak mengekspor train/test yang sudah ditransformasi menjadi komponen PCA.
-
-### 5.5 Paket serah terima yang disarankan
-
-Untuk tim penerima, salin **`phase8/`, `phase11/`, dan `phase12/`** dari run yang sama. Dataset fase 8 berpotensi besar; bila membatasi ukuran paket, pertahankan minimal train/test, schema, feature roles, ringkasan split/ekspor, kontrak modeling, daftar seleksi, ranking, dan ringkasan seleksi pada tabel di atas.
-
-Karena fokus penelitian adalah extraction dan engineering, sertakan juga **`phase5/`, `phase6/`, `phase7/`, dan `phase10/`** sebagai jejak definisi fitur, formula, cleaning, dan alasan fitur dibuang. Bila perlu menelusuri pembentukan label, sertakan policy/ringkasan fase 3–4 yang relevan.
-
-Tambahkan catatan singkat dalam paket: aplikasi, identitas dataset/run, versi source/config yang dipakai, nama target, strategi split, jumlah baris tiap split, metode seleksi, serta jumlah fitur aktual. Periksa status, readiness, warning, dan apakah daftar seleksi tidak kosong sebelum menyerahkan. Jangan memakai artefak dari run berbeda hanya karena nama filenya sama.
-
-Untuk menghasilkan keluaran extraction → engineering → selection tanpa training, aktifkan fase 1–12 dan matikan 13–14 untuk run khusus tersebut. Default proyek tetap seluruh fase aktif. Tim lain tidak perlu menjalankan training milik pipeline untuk memakai dataset dan daftar fitur hasil seleksi.
 
 ## 6. src/scripts/ — kegunaan setiap script
 
