@@ -527,8 +527,8 @@ def create_default_large_config() -> RunConfig:
 
     selected_apps = ["ssh",]
 
-    # Dataset lama: keep alert_refinement and all phases enabled.
-    # Dataset baru: existing_labels, set the real input_field/value_map,
+    # Legacy label policy: enable phases 3/4 explicitly when probing/refinement is required.
+    # Existing dataset labels: set existing_labels and the actual input_field/value_map,
     # set phase4=False, and phase3=False if aggregate features are not needed.
     labeling = LabelingConfig(
         mode="alert_refinement",
@@ -570,8 +570,8 @@ def create_default_large_config() -> RunConfig:
     phases = PhaseToggles(
         phase1=True,
         phase2=True,
-        phase3=True,
-        phase4=True,
+        phase3=False,
+        phase4=False,
         phase5=True,
         phase6=True,
         phase7=True,

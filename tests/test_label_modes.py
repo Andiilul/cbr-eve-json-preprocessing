@@ -124,8 +124,12 @@ class LabelModes(unittest.TestCase):
 
     def test_mapping_and_configuration_validation(self):
         c=create_default_large_config()
-        self.assertTrue(all(c.enabled_phases().values()))
+        enabled = c.enabled_phases()
+        self.assertFalse(enabled["phase3"])
+        self.assertFalse(enabled["phase4"])
+        self.assertTrue(all(value for name, value in enabled.items() if name not in {"phase3", "phase4"}))
         c.labeling=LabelingConfig(mode="existing_labels",input_field="label",value_map={"false":0,"true":1})
+        c.phases.phase4=True
         with self.assertRaisesRegex(ValueError,"phase4=False"): c.validate()
         c.phases.phase4=False;c.validate()
         self.assertEqual(read_existing_label({"label":True},c,line_number=1),1)

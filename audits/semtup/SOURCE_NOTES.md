@@ -1,6 +1,6 @@
 # Catatan source yang menjadi acuan
 
-Acuan adalah source yang dilampirkan, bukan asumsi dari angka skripsi lama. Paket mengaudit artefak yang sudah ada; keberhasilan audit memerlukan artefak yang berasal dari run yang ingin dijelaskan.
+Audit mengacu pada implementasi pipeline dan artefak dari run yang diperiksa. Seluruh artefak input harus berasal dari run yang konsisten.
 
 - `phase3_probing_analysis.py`: agregasi menurut aplikasi, source IP, dan window waktu; membuat probing features, alert index, suspicious windows, score distribution, serta summary. Label dasar positif ketika `event_type=alert` atau valid alert evidence. Valid alert memerlukan severity positif dan tidak memakai dua kategori generic protocol decode yang diabaikan oleh source.
 - `phase4_label_refinement.py`: membangun policy/key dari agregat; bukan menulis ulang seluruh raw menjadi dataset berlabel. Same-window eligible dapat mengubah label no-alert bila guard terpenuhi. Near-window dan extreme-probe mengikuti flag policy; source default memperlakukannya sebagai suspicious-only. Source memakai beberapa guard: dukungan alert minimum, fanout, known impact, per-key cap, dan batas konversi global. Parameter aktual harus diambil dari artefak.
