@@ -16,7 +16,7 @@ Untuk mulai belajar: baca alur di bawah, siapkan environment, lalu ubah konfigur
 │   │   ├── config.py           # Pengaturan run
 │   │   ├── pipeline.py         # Pengatur urutan kerja
 │   │   └── phases/             # Implementasi fase 1–14
-│   └── scripts/                # Script pendukung; dijelaskan di bagian 7
+│   └── scripts/                # Script pendukung; dijelaskan di bagian 6
 ├── config/ports.txt            # Port fallback untuk splitter
 ├── docs/                       # Dokumentasi tambahan
 ├── audits/                     # Kebutuhan audit
@@ -439,16 +439,7 @@ Tambahkan catatan singkat dalam paket: aplikasi, identitas dataset/run, versi so
 
 Untuk menghasilkan keluaran extraction → engineering → selection tanpa training, aktifkan fase 1–12 dan matikan 13–14 untuk run khusus tersebut. Default proyek tetap seluruh fase aktif. Tim lain tidak perlu menjalankan training milik pipeline untuk memakai dataset dan daftar fitur hasil seleksi.
 
-## 6. Urutan belajar yang disarankan
-
-1. Baca `src/main.py` untuk memahami launcher dan pengecekan awal.
-2. Baca `create_default_large_config()` pada `src/cbr/config.py` untuk mengenali input, aplikasi, fase, dan batas sampel.
-3. Baca `run_pipeline()`, `run_app_pipeline()`, dan `_run_phase()` pada `src/cbr/pipeline.py` untuk memahami kontrol eksekusi.
-4. Pelajari fase 3–8 untuk memahami pembentukan label, fitur, dan dataset.
-5. Pelajari fase 11–14 untuk memahami kontrak modeling, seleksi fitur, training, dan evaluasi.
-6. Cocokkan source dengan artefak run yang sedang dibahas. Dokumentasi tambahan: [overview](docs/overview.md), [teknis](docs/technical.md), [nonteknis](docs/non-technical.md), dan [setup Windows](HOW_TO_RUN.md).
-
-## 7. src/scripts/ — kegunaan setiap script
+## 6. src/scripts/ — kegunaan setiap script
 
 Folder ini berada di **`src/scripts/`**, bukan `/scripts` di root. Sebagian script merupakan utilitas mandiri atau eksperimen lama dengan path yang ditulis langsung di source. Periksa input/output dan pengaturan pada script sebelum menjalankannya. Script `.js` memakai Node.js.
 
@@ -514,7 +505,7 @@ Panduan review fitur: [src/scripts/feature_review/README.txt](src/scripts/featur
 
 File `PATCH_NOTES.txt` memuat catatan perubahan generator; bukan script yang dijalankan. Script pembentuk bagian PDF tidak menjalankan ulang fase pipeline.
 
-## 8. audits/ dan tools/
+## 7. audits/ dan tools/
 
 Kedua folder ini disimpan untuk **kebutuhan audit dan pemeriksaan hasil penelitian**. Tidak perlu dijalankan untuk alur normal `main.py`.
 
