@@ -1,0 +1,24 @@
+{
+  "reference_upload": "src.zip",
+  "reference_date": "2026-10-11",
+  "source_sha256": {
+    "cbr/feature_policy.py": "782e71b5e529db25de4104398c3347aebd801d0a0acb8dea30a2aad1061d631e",
+    "cbr/paths.py": "32207c1cce73f2a2947dd28b79abea759920f804035e5305ef039a9b14faf26b",
+    "cbr/phases/phase1.py": "40f233fbb2ffc050f1de3f6d60ae76d7a7e122aeeeec58ccb9f888662cf73440",
+    "cbr/phases/phase10_correlation_leakage.py": "a811187c221a044dd0e304edb5690dae8728ea2b122c89470fecf1b261ff6741",
+    "cbr/phases/phase11_modeling_split.py": "2c41d772baa067d7f1ce5817cad6a02b68ca6f0eef5ebffb0cacf6019b6926d3",
+    "cbr/phases/phase12_fs.py": "9683931c54b4864b68e1f2a90df01c309b41d36908364725cbb8de9eb835234b",
+    "cbr/phases/phase13_train.py": "8be30d0a756e7a3081fb190f9264c7f597f4b1b63ba178f77dc65ae787db1775",
+    "cbr/phases/phase14_advanced_eval.py": "84c6675a2b132609e54d2106924fc86744e945b5ad76665be041cadc8b4daea1",
+    "cbr/phases/phase2_app_filter.py": "1d181467747da2b894343ebbb6f87a7bbd97fea79268b46c216c82496ad9c8e9",
+    "cbr/phases/phase3_probing_analysis.py": "b62a3642a91a03929bf443c12bdfcf3dd5a9ba0084391807fa6495d4a01613fe",
+    "cbr/phases/phase4_label_refinement.py": "531e0d0a8a0358517c6c8789b783bb77b8beb5fb3bcaf10c4cfde6421e10dc54",
+    "cbr/phases/phase5_feature_engineering.py": "01fec47545939acbc2b75ab423ca1dc40a73744bf577c776c8fdd560040bba8e",
+    "cbr/phases/phase6_computed_features.py": "29d57686ba6d6edf39a8590cc05d037fd96e85f857da0afa3b8591e47fdb4215",
+    "cbr/phases/phase7_cleaning.py": "c9fc5a3156cd1c5fd6385306451ec453247a546ed7b4c7dda0023a52c171f4b2",
+    "cbr/phases/phase8_export_dataset.py": "7416e74735c8ce3cac6b00dc327f78dc63a6cbd47bf5d1bbf8343b4a79170d29",
+    "cbr/phases/phase9_visualization.py": "b3dadf73f15a7c32a17114c0f78d8c4bb1db61f4c92dfac9c2f040f648cc7b54"
+  },
+  "structure_sha256": "d58df7af00f2123251b79143a4db4638aa899e028cf751c8d4e2a38e709e8fd5",
+  "note": "Hash identifies supplied reference; research run artifacts must be checked separately."
+}

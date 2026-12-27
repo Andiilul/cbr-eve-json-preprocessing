@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+/data/
+/work_test/
+/audit_results/
+/research_figures/
+audits/dataset/audit-results-*/
+tools/finalization/step-4/schema_build_report.json
