@@ -73,6 +73,8 @@ def _print_config(cfg) -> None:
     print(f"Archive/output    : {cfg.storage.archive_output_dir}")
     print(f"Copy app input    : {cfg.copy_app_to_internal_before_run}")
     print(f"Target            : {cfg.split.target_column}")
+    print(f"Label source      : {cfg.labeling.mode}")
+    print(f"Label input field : {cfg.labeling.input_field or '(not used)'}")
     print(f"Split strategy    : {cfg.split.strategy}")
     print(f"Export format     : {cfg.export.format}, compression={cfg.export.compression}")
     print(f"Viz sample rows   : {cfg.export.visualization_sample_rows:,}")

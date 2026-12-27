@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..labeling import PROBING_FEATURES, mode as labeling_mode, phase_enabled, probing_features_enabled, read_existing_label
+
 """
 Phase 8 - Export Feature-Ready Dataset and Split
 
@@ -1346,6 +1348,12 @@ def run_phase8(
     split_cfg = getattr(cfg, "split", None)
     export_cfg = getattr(cfg, "export", None)
     probing_cfg = getattr(cfg, "probing", None)
+    label_mode = labeling_mode(cfg)
+    use_probe = probing_features_enabled(cfg)
+    use_refinement = label_mode == "alert_refinement" and phase_enabled(cfg, 4)
+    if label_mode == "existing_labels" and phase_enabled(cfg, 4):
+        raise ValueError("existing_labels requires phase4=False")
+
 
     train_ratio = float(getattr(split_cfg, "train_ratio", 0.8) or 0.8)
     test_ratio = float(getattr(split_cfg, "test_ratio", 0.2) or 0.2)
@@ -1362,8 +1370,8 @@ def run_phase8(
     corr_leak_sample_rows = int(getattr(export_cfg, "corr_leak_sample_rows", 1_000_000) or 1_000_000)
     window_minutes = int(getattr(probing_cfg, "window_minutes", 5) or 5)
 
-    phase3_probe_path = _find_phase_file(phase_dir, "phase3", [f"phase3_{app}_probe_features.jsonl", "probe_features.jsonl"])
-    phase4_keys_path = _find_phase_file(phase_dir, "phase4", [f"phase4_{app}_suspicious_keys.jsonl", "suspicious_keys.jsonl"])
+    phase3_probe_path = _find_phase_file(phase_dir, "phase3", [f"phase3_{app}_probe_features.jsonl", "probe_features.jsonl"]) if (use_probe) else None
+    phase4_keys_path = _find_phase_file(phase_dir, "phase4", [f"phase4_{app}_suspicious_keys.jsonl", "suspicious_keys.jsonl"]) if (use_refinement) else None
     phase5_manifest_path = _phase_dir(phase_dir, "phase5") / "feature_manifest.json"
     phase5_schema_path = _phase_dir(phase_dir, "phase5") / "base_feature_schema.json"
     phase6_rules_path = _phase_dir(phase_dir, "phase6") / "computed_feature_rules.json"
@@ -1372,8 +1380,8 @@ def run_phase8(
     phase7_drop_path = _phase_dir(phase_dir, "phase7") / "leakage_drop_list.json"
     phase7_training_path = _phase_dir(phase_dir, "phase7") / "training_feature_list.json"
 
-    phase3_summary = _load_phase_summary_file(phase_dir, "phase3", [f"phase3_{app}_summary.json", "summary.json"])
-    phase4_summary = _load_phase_summary_file(phase_dir, "phase4", [f"phase4_{app}_refined_label_summary.json", "refined_label_summary.json", "summary.json"])
+    phase3_summary = _load_phase_summary_file(phase_dir, "phase3", [f"phase3_{app}_summary.json", "summary.json"]) if (use_probe or use_refinement) else {}
+    phase4_summary = _load_phase_summary_file(phase_dir, "phase4", [f"phase4_{app}_refined_label_summary.json", "refined_label_summary.json", "summary.json"]) if (use_refinement) else {}
 
     feature_manifest = _read_optional_json(phase5_manifest_path)
     base_schema = _read_optional_json(phase5_schema_path)
@@ -1411,6 +1419,13 @@ def run_phase8(
         )
 
     fieldnames = _build_fieldnames(app, computed_rules)
+    if not use_probe:
+        fieldnames = [name for name in fieldnames if name not in PROBING_FEATURES]
+    if target_column not in {"Target", "Target_refined", "Target_alert"}:
+        raise ValueError("split.target_column must be Target, Target_refined, or Target_alert")
+    if label_mode == "existing_labels" and target_column == "Target_alert":
+        raise ValueError("existing_labels target must be Target or Target_refined; Target_alert is audit-only")
+
     feature_roles = _feature_roles_from_inputs(base_schema, computed_schema, fieldnames)
 
     ext = "jsonl" if export_format == "jsonl" else "csv"
@@ -1567,8 +1582,19 @@ def run_phase8(
                     event_type_alert=event_type_alert,
                     key_rec=suspicious_keys.get(key),
                 )
+                if label_mode == "existing_labels":
+                    existing_target = read_existing_label(event, cfg, line_number=rows_seen)
+                    row["Target_refined"] = existing_target  # Compatibility alias; no refinement performed.
+                    row["Target"] = existing_target
+                    row["suspicious_by_probe"] = 0
+                    row["label_source"] = "existing_labels"
+                    row["refinement_reason"] = "not_applied_existing_labels"
+
                 _apply_computed_features(row)
                 row = _clean_row(row)
+                if not use_probe:
+                    for name in PROBING_FEATURES:
+                        row.pop(name, None)
 
                 # Ensure all declared fields exist.
                 for name in fieldnames:
@@ -1602,9 +1628,10 @@ def run_phase8(
                 label_source_value = str(row.get("label_source", "unknown"))
                 suspicious_value = _safe_int(row.get("suspicious_by_probe"), 0)
 
-                transition_key = f"alert{target_alert_value}_refined{target_value}"
+                transition_key = (f"existing{target_value}_output{target_value}" if label_mode == "existing_labels"
+                                  else f"alert{target_alert_value}_refined{target_value}")
                 label_transition_counts[transition_key] += 1
-                if target_alert_value == 0 and target_value == 1:
+                if label_mode == "alert_refinement" and target_alert_value == 0 and target_value == 1:
                     no_alert_refined_to_attack_rows += 1
                 if target_alert_value == 0 and target_value == 0 and suspicious_value == 1:
                     suspicious_only_rows += 1
@@ -1696,6 +1723,7 @@ def run_phase8(
         "app": app,
         "created_at": now_iso(),
         "target_column": target_column,
+        "label_mode": label_mode,
         "columns": _schema_rows(fieldnames, feature_roles),
         "column_count": len(fieldnames),
     }
@@ -1911,9 +1939,15 @@ def run_phase8(
     initial_attack_rows = int(target_alert_counts.get(1, 0))
     refined_attack_rows = int(target_counts.get(1, 0))
     refined_benign_rows = int(target_counts.get(0, 0))
+    if label_mode == "existing_labels":
+        initial_benign_rows = refined_benign_rows
+        initial_attack_rows = refined_attack_rows
     refined_conversion_pct = float((no_alert_refined_to_attack_rows / initial_benign_rows) * 100.0) if initial_benign_rows else 0.0
     configured_max_conversion_pct = float(getattr(probing_cfg, "max_benign_conversion_pct", 5.0) or 5.0)
     phase8_label_diagnostics = {
+        "label_mode": label_mode,
+        "initial_label_source": "existing_labels" if label_mode == "existing_labels" else "alert_policy",
+        "refinement_applied": use_refinement,
         "initial_benign_rows": int(initial_benign_rows),
         "initial_attack_rows": int(initial_attack_rows),
         "refined_benign_rows": int(refined_benign_rows),
@@ -2166,6 +2200,14 @@ def run_phase8(
         "corr_leak_sample_rows": int(len(corr_sampler.rows)),
         "availability_sample_rows": int(availability_seen),
 
+        "labeling": {
+            "mode": label_mode,
+            "input_field": getattr(getattr(cfg, "labeling", None), "input_field", "") if label_mode == "existing_labels" else None,
+            "value_map": dict(getattr(getattr(cfg, "labeling", None), "value_map", {})) if label_mode == "existing_labels" else None,
+            "probing_features_included": use_probe,
+            "refinement_applied": use_refinement,
+            "target_refined_is_compatibility_alias": label_mode == "existing_labels",
+        },
         "dataset_generation_note": (
             "Phase 8 is the first full dataset materialization step. Earlier phases produce "
             "summary, policy, schema, rules, and aggregate evidence only."

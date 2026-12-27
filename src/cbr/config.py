@@ -391,6 +391,27 @@ class ModelingConfig:
 
 
 @dataclass(slots=True)
+class LabelingConfig:
+    """Choose generated alert/refinement labels or labels already present in JSONL."""
+
+    mode: str = "alert_refinement"
+    input_field: str = ""  # Exact key or dotted nested path, e.g. metadata.label.
+    value_map: Dict[str, int] = field(default_factory=lambda: {"0": 0, "1": 1})
+    include_probing_features: bool = True
+
+    def validate(self) -> None:
+        if self.mode not in {"alert_refinement", "existing_labels"}:
+            raise ValueError("labeling.mode must be alert_refinement or existing_labels")
+        if self.mode == "existing_labels" and not self.input_field.strip():
+            raise ValueError("Set labeling.input_field to the actual dataset label key/path")
+        if not self.value_map or any(type(v) is not int or v not in (0, 1) for v in self.value_map.values()):
+            raise ValueError("labeling.value_map must map explicit values to integer 0 or 1")
+        normalized = [str(k).strip().casefold() for k in self.value_map]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("labeling.value_map keys must be unique after strip/casefold")
+
+
+@dataclass(slots=True)
 class RunConfig:
     """Top-level configuration passed from main.py to pipeline.py."""
 
@@ -403,6 +424,7 @@ class RunConfig:
     export: ExportConfig = field(default_factory=ExportConfig)
     probing: ProbingConfig = field(default_factory=ProbingConfig)
     modeling: ModelingConfig = field(default_factory=ModelingConfig)
+    labeling: LabelingConfig = field(default_factory=LabelingConfig)
 
     # Phase 1/2 can be skipped if pre-pipeline summary already covers them.
     use_prepipeline_summary_for_phase1: bool = True
@@ -436,6 +458,9 @@ class RunConfig:
         self.split.validate()
         self.export.validate()
         self.probing.validate()
+        self.labeling.validate()
+        if self.labeling.mode == "existing_labels" and self.phases.phase4:
+            raise ValueError("existing_labels requires phase4=False: existing labels must not be refined")
 
     def enabled_phases(self) -> Dict[str, bool]:
         return self.phases.as_dict()
@@ -502,6 +527,16 @@ def create_default_large_config() -> RunConfig:
 
     selected_apps = ["ssh",]
 
+    # Dataset lama: keep alert_refinement and all phases enabled.
+    # Dataset baru: existing_labels, set the real input_field/value_map,
+    # set phase4=False, and phase3=False if aggregate features are not needed.
+    labeling = LabelingConfig(
+        mode="alert_refinement",
+        input_field="",
+        value_map={"0": 0, "1": 1},
+        include_probing_features=True,
+    )
+
     split_app_dir = project_root / "data" / "eve_json"
     prepipeline_summary = split_app_dir / "split_summary.json"
 
@@ -545,8 +580,8 @@ def create_default_large_config() -> RunConfig:
         phase10=True,
         phase11=True,
         phase12=True,
-        phase13=False,
-        phase14=False,
+        phase13=True,
+        phase14=True,
     )
 
     # ========================================================
@@ -556,6 +591,7 @@ def create_default_large_config() -> RunConfig:
     return RunConfig(
         run_mode="large_disk_supervised",
         selected_apps=selected_apps,
+        labeling=labeling,
         phases=phases,
         storage=StorageConfig(
             project_root=project_root,

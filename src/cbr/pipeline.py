@@ -535,7 +535,7 @@ def _compact_phase_summary(summary: Optional[dict[str, Any]]) -> dict[str, Any]:
 
     # Compact, but preserve count/policy blocks used by PDF and diagnostics.
     nested_keep = (
-        "target_counts", "target_alert_counts", "label_source_counts",
+        "labeling", "target_counts", "target_alert_counts", "label_source_counts",
         "target_counts_by_split", "target_alert_counts_by_split", "label_source_counts_by_split",
         "train_target_counts", "test_target_counts", "file_class_summary",
         "dataset_total_class_summary", "train_file_class_summary", "test_file_class_summary",
@@ -856,6 +856,12 @@ def _write_app_context(
         "metrics_app_dir": str(_metrics_app_dir(cfg, app)),
         "prepipeline_summary_path": str(cfg.prepipeline_summary_path) if cfg.prepipeline_summary_path else None,
         "target_column": cfg.split.target_column,
+        "labeling": {
+            "mode": cfg.labeling.mode,
+            "input_field": cfg.labeling.input_field,
+            "value_map": dict(cfg.labeling.value_map),
+            "include_probing_features": cfg.labeling.include_probing_features,
+        },
         "split_strategy": cfg.split.strategy,
         "phase8_exports_train_test": bool(cfg.split.export_train_test_in_phase8),
         "modeling_subset_enabled": bool(cfg.modeling.allow_modeling_subset),
@@ -1277,6 +1283,12 @@ def run_pipeline(cfg: RunConfig) -> dict[str, Any]:
             "status": status,
             "error": error,
             "run_mode": cfg.run_mode,
+            "labeling": {
+                "mode": cfg.labeling.mode,
+                "input_field": cfg.labeling.input_field,
+                "value_map": dict(cfg.labeling.value_map),
+                "include_probing_features": cfg.labeling.include_probing_features,
+            },
             "selected_apps": apps,
             "enabled_phases": cfg.enabled_phases(),
             "started_at": started_at.isoformat(),

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..labeling import PROBING_FEATURES, mode as labeling_mode, phase_enabled, probing_features_enabled
+
 """
 Phase 5 - Feature Engineering Manifest Builder
 
@@ -495,14 +497,29 @@ def run_phase5(
 
     preview_rows = int(getattr(cfg, "feature_preview_rows", 200) or 200)
 
-    phase3_manifest = _read_optional_json(_phase_dir(phase_dir, "phase3") / "manifest.json")
-    phase4_policy = _read_optional_json(_phase_dir(phase_dir, "phase4") / "label_policy.json")
+    phase3_manifest = _read_optional_json(_phase_dir(phase_dir, "phase3") / "manifest.json") if probing_features_enabled(cfg) else {}
+    phase4_policy = _read_optional_json(_phase_dir(phase_dir, "phase4") / "label_policy.json") if labeling_mode(cfg) == "alert_refinement" and phase_enabled(cfg, 4) else {}
 
     manifest = _build_feature_manifest(
         app=app,
         phase3_manifest=phase3_manifest,
         phase4_policy=phase4_policy,
     )
+    use_probe = probing_features_enabled(cfg)
+    if not use_probe:
+        manifest["feature_specs"] = [spec for spec in manifest["feature_specs"] if spec["name"] not in PROBING_FEATURES]
+        manifest["feature_count"] = len(manifest["feature_specs"])
+        manifest["feature_group_counts"] = dict(Counter(str(spec["group"]) for spec in manifest["feature_specs"]))
+        manifest["training_candidate_features"] = [spec["name"] for spec in manifest["feature_specs"] if spec.get("training_candidate")]
+        manifest["audit_or_leakage_features"] = [spec["name"] for spec in manifest["feature_specs"] if not spec.get("training_candidate")]
+    manifest["label_mode"] = labeling_mode(cfg)
+    manifest["join_requirements"]["phase3_probe_features"]["required"] = use_probe
+    manifest["join_requirements"]["phase4_suspicious_keys"]["required"] = labeling_mode(cfg) == "alert_refinement" and phase_enabled(cfg, 4)
+    if labeling_mode(cfg) == "existing_labels":
+        for spec in manifest["feature_specs"]:
+            if spec["name"] in {"Target", "Target_refined"}:
+                spec["source"] = "configured existing label field"
+                spec["description"] = "Existing binary label; Target_refined is a compatibility alias, not a refined label."
     schema = _build_base_schema(app, manifest)
 
     prefix = f"phase5_{app}"
