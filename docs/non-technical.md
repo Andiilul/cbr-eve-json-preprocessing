@@ -1,318 +1,110 @@
-# Dokumentasi — JSON Progress Pipeline (Suricata EVE JSON)
-
-Terakhir diperbarui: **28 Februari 2026**  
-Jenis dokumen: Fokus pada gambaran sistem, alur, keluaran, dan cara membaca hasil tanpa membahas implementasi kode.
-
----
-
-## Ringkasan Cepat (1 menit)
-**JSON Progress Pipeline** memproses **Suricata EVE JSON (JSONL)** skala besar menjadi:
-- **dataset modeling siap ML** (train/test) dengan rasio kelas yang terkendali,
-- **baseline model** untuk pembanding awal,
-- serta **artefak** (metrics/plot/summary) dan **laporan PDF** untuk audit & pelaporan.
-
-Pipeline ini dibuat untuk data besar: ia mengandalkan **staging berbasis disk (Parquet shards)** agar tidak memaksa semua data masuk RAM.
-
----
-
-## Daftar Isi
-1. [Tujuan Sistem dan Ruang Lingkup](#1-tujuan-sistem-dan-ruang-lingkup)  
-2. [Istilah Penting](#2-istilah-penting-non-teknis)  
-3. [Input Sistem](#3-input-sistem)  
-4. [Output Sistem](#4-output-sistem-apa-saja-yang-dihasilkan)  
-5. [Dataset: Mana yang “Siap Dipakai”](#5-dataset-mana-yang-siap-dipakai)  
-6. [Alur Pipeline per Fase](#6-alur-pipeline-per-fase-non-teknis-namun-lebih-rinci)  
-7. [Cara Menilai Run “Berhasil”](#7-cara-menilai-run-berhasil)  
-8. [Batasan & Asumsi](#8-batasan--asumsi-non-teknis)  
-9. [Privasi & Etika](#9-privasi--etika-saran-praktis)  
-10. [Peta Cepat: Output untuk Kebutuhan Apa](#10-peta-cepat-output-apa-untuk-kebutuhan-apa)  
-11. [Lampiran: Metrics yang Umum](#11-lampiran-metrics-yang-umum)  
-
----
-
-## 1) Tujuan Sistem dan Ruang Lingkup
-
-### 1.1 Tujuan utama
-1. Mengubah log EVE JSON mentah menjadi dataset tabular yang **konsisten** dan **lebih siap dipakai** untuk eksperimen ML.
-2. Menyediakan hasil yang **reproducible**: output run tersimpan rapi, ada ringkasan per fase, dan ada laporan PDF.
-3. Menyediakan baseline yang masuk akal untuk riset/skripsi: **feature selection (opsional) + training + evaluasi**.
-
-### 1.2 Yang “bukan” tujuan utama
-- Bukan sistem deteksi real-time / integrasi SIEM.
-- Bukan model “terbaik final” (bukan fokus SOTA); model yang disediakan adalah baseline.
-- Bukan label ground-truth sempurna: label diturunkan dari sinyal alert Suricata (dengan aturan tertentu).
-
----
-
-## 2) Istilah Penting
-- **EVE JSON / JSONL**: format log Suricata; satu baris = satu event.
-- **Attack vs Benign**: target klasifikasi (1 vs 0).
-- **Staging dataset**: dataset perantara dari file mentah, biasanya disk-backed dan aman untuk skala besar.
-- **Modeling dataset**: dataset train/test yang dipakai training ML.
-- **Data leakage**: fitur yang “membocorkan jawaban target” (mis. fitur yang terlalu dekat dengan sinyal alert yang digunakan untuk membuat label).
-
----
-
-## 3) Input Sistem
-
-### 3.1 Input wajib
-- **File log utama:** `*.jsonl` (Suricata EVE JSON Lines)
-
-### 3.2 Input konfigurasi (parameter run)
-Beberapa parameter penting (cukup dipahami konsepnya):
-- **artifacts_dir**: folder keluaran utama (default umumnya `results/eve_json`, tapi bisa diubah).
-- **sample_size**: “tag” untuk penamaan output/report (bukan batas scanning file).
-- **max_lines**: batas baca untuk debug (opsional).
-- **benign_ratio_to_attack** & **benign_reservoir_max**: mengatur seberapa banyak benign disimpan pada staging.
-- **train ratio / pool benign per attack**: mengatur rasio benign pada dataset modeling.
-- Toggle fase: bisa mematikan export/viz/corr/modeling/fs/train/eval/pdf.
-
----
-
-## 4) Output Sistem (Apa saja yang dihasilkan)
-
-Semua output dikumpulkan di bawah satu folder: **`artifacts_dir/`**.
-
-> Default runner biasanya menulis ke: `results/eve_json` (tergantung argumen `--artifacts-dir`).
-
-### 4.1 Struktur folder utama (ringkas)
-```text
-artifacts_dir/
-├─ exports/
-│  ├─ phase1_dataset/              # staging disk-backed (Parquet shards) — Phase 1
-│  │  ├─ attacks/part-*.parquet
-│  │  └─ benign/part-*.parquet
-│  ├─ modeling/                    # dataset modeling train/test (+meta) — Phase 8
-│  │  ├─ model_<tag>_...__train.csv(.gz)
-│  │  ├─ model_<tag>_...__testFAIR.csv(.gz)
-│  │  ├─ model_<tag>_...__meta.json
-│  │  └─ (opsional) __pool / __stressBENIGN / pasangan _BENIGN*
-│  └─ eve_processed_*              # export dataset hasil cleaning (Phase 5; opsional / sample)
-├─ figures/                        # plot visualisasi — Phase 6
-├─ metrics/                        # ringkasan JSON per fase + final summary
-├─ phase7/                         # output korelasi + fitur berisiko/leakage — Phase 7
-├─ models/
-│  ├─ phase9/                      # artefak feature selection (ranking/feature sets) — Phase 9
-│  ├─ phase10/                     # hasil training baseline — Phase 10
-│  └─ phase11/                     # evaluasi lanjutan (ROC/AUC, dsb.) — Phase 11
-├─ reports/                        # PDF report final
-└─ checkpoints/                    # ruang untuk checkpoint/resume (jika dipakai)
-```
-
-### 4.2 Jenis output (dalam bahasa “hasil kerja”)
-- **Dataset ekspor**:
-  - staging dataset (attacks + benign tersampling) untuk skala besar,
-  - modeling dataset siap ML (train/test; plus meta).
-- **Artefak analitik**: ringkasan statistik per fase (JSON), korelasi, dan ringkasan evaluasi.
-- **Gambar/plot**: visualisasi (korelasi, metrik, dsb., tergantung konfigurasi).
-- **Hasil model baseline**: metrik + ringkasan hasil training/evaluasi.
-- **Laporan PDF**: rangkuman run end-to-end dalam format mudah dibaca.
-
----
-
-## 5) Dataset: Mana yang “Siap Dipakai”
-Pipeline menghasilkan beberapa “level dataset”, masing-masing cocok untuk tujuan berbeda:
-
-### 5.1 Staging dataset (Phase 1) — untuk skala besar & resume
-- Lokasi: `exports/phase1_dataset/attacks/` dan `exports/phase1_dataset/benign/`
-- Format: **Parquet shards**
-- Isi: event yang sudah diringkas menjadi kolom tabular inti + label target.
-- Cocok untuk:
-  - eksperimen ulang (membangun split berkali-kali tanpa baca JSONL dari awal),
-  - run skala besar (hemat RAM).
-
-### 5.2 Processed export (Phase 5) — untuk inspeksi / sharing
-- Lokasi: `exports/eve_processed_*`
-- Umumnya berupa export sample agar ukuran tetap wajar.
-- Cocok untuk:
-  - mengecek preprocessing berjalan benar,
-  - preview dataset hasil cleaning.
-
-### 5.3 Modeling dataset (Phase 8) — dataset ML siap training ✅
-- Lokasi: `exports/modeling/`
-- Isi: file **train** dan **test** (plus `__meta.json`).
-- Cocok untuk:
-  - training baseline,
-  - feature selection,
-  - evaluasi.
-
-> Catatan: Pada mode disk/staging besar, Phase 8 dapat menulis file attack/benign terpisah (mis. `__train.csv.gz` dan `__train_BENIGN.csv.gz`) karena alasan teknis penulisan file. Dataset ini kemudian dipakai/dirakit saat fase berikutnya berjalan (bergantung konfigurasi runner).
-
-### 5.4 Apakah ada “dataset yang sudah ter-feature selection” (terpisah)?
-**Secara default: tidak.**  
-Fase feature selection menghasilkan **artefak** (ranking fitur, daftar fitur terpilih, metadata PCA/scaler), lalu artefak tersebut dipakai untuk training/evaluasi. Namun pipeline **tidak wajib mengekspor** file dataset train/test baru yang kolomnya sudah dipangkas hasil feature selection — kecuali kamu menambahkan/menyalakan export khusus untuk itu.
-
----
-
-## 6) Alur Pipeline per Fase
-
-### Phase 1 — Load & Label (HUGE-DATA SAFE)
-**Tujuan:** membangun staging dataset berbasis disk.  
-**Yang dilakukan:**
-- Membaca file JSONL besar secara streaming.
-- Membuat label **Target**: attack vs benign berdasarkan konteks alert Suricata (dengan pengecualian kategori false-positive tertentu).
-- Menyimpan:
-  - **ALL attacks**, dan
-  - **benign tersampling** dengan kontrol rasio dan/atau hard-cap.
-- Output utama: `exports/phase1_dataset/` (attacks & benign, Parquet shards).
-
-**Catatan penting:** fase ini adalah fondasi run skala besar dan membuat pipeline bisa diulang tanpa membaca JSONL dari nol.
-
----
-
-### Phase 2 — Feature Engineering (Encoding & Standarisasi Dasar)
-**Tujuan:** membuat dataset lebih seragam untuk ML.  
-**Yang dilakukan (konsep):**
-- Memastikan kolom-kolom kunci tersedia dan konsisten.
-- Mengubah nilai kategorikal/teks menjadi representasi numerik yang stabil.
-- Menyimpan sebagian kolom raw untuk kebutuhan inspeksi/visualisasi.
+# Dokumentasi Nonteknis
 
----
-
-### Phase 3 — Computed Features (Fitur Turunan)
-**Tujuan:** menambah fitur turunan agar model punya sinyal yang lebih kaya.  
-Contoh konsep:
-- fitur interaksi,
-- transformasi sederhana,
-- pemilihan/penambahan fitur turunan sesuai kebutuhan.
-
----
+## Tujuan sistem
 
-### Phase 4 — Cleaning (Agresif namun Terkendali)
-**Tujuan:** memastikan dataset siap dipakai untuk analisis/training.  
-Yang dilakukan:
-- perbaikan missing values,
-- penyeragaman tipe data numerik,
-- mengurangi risiko error pada tahap model/viz/corr.
+Pipeline mengubah catatan aktivitas jaringan Suricata menjadi data terstruktur untuk penelitian klasifikasi traffic. Fokus utamanya adalah menghasilkan fitur yang dapat dijelaskan, memilih fitur yang relevan, dan menyediakan artefak untuk pelatihan serta evaluasi model.
 
----
+Implementasi awal disesuaikan dengan dataset EVE pada pengembangan sebelumnya. Penggunaan dataset baru memerlukan pemeriksaan struktur input dan sumber label sebelum pemrosesan penuh.
 
-### Phase 5 — Export Dataset (Opsional)
-**Tujuan:** menghasilkan file dataset untuk inspeksi atau sharing.  
-Catatan:
-- Default sering berupa export sample agar ukuran tetap wajar.
-- Ini bukan titik “dataset modeling train/test”, melainkan export dataset hasil cleaning (preview).
+## Istilah utama
 
----
+| Istilah | Pengertian |
+| --- | --- |
+| Record EVE JSONL | Satu catatan aktivitas jaringan pada satu baris JSON |
+| Label/target | Kelas yang diprediksi model; pemetaan biner menggunakan 0 untuk benign dan 1 untuk malicious/attack |
+| Ekstraksi fitur | Mengambil atribut yang tersedia pada record, seperti ukuran traffic dan atribut protokol |
+| Rekayasa fitur | Membentuk informasi turunan, seperti rasio, rate, log, atau agregat perilaku |
+| Seleksi fitur | Memilih sebagian fitur asli, misalnya menggunakan MI atau RFE |
+| PCA | Mengubah sejumlah fitur menjadi komponen baru; tidak sekadar memilih kolom asli |
+| Train/test | Pembagian data untuk pembelajaran dan penilaian model |
+| Leakage | Informasi yang membocorkan target atau membuat evaluasi tidak mencerminkan kemampuan yang diukur |
 
-### Phase 6 — Visualisasi (Opsional)
-**Tujuan:** memberi gambaran cepat tentang data & hubungan fitur.  
-Output: gambar/plot di `figures/`.
+## Input dan alur pemrosesan
 
----
+Input berupa log EVE JSONL yang telah dipisahkan menjadi HTTP, TLS, DNS, atau SSH. Pemisahan dilakukan sebelum pipeline utama dijalankan.
 
-### Phase 7 — Korelasi & Indikasi Leakage (Opsional)
-**Tujuan:** mengukur keterkaitan fitur terhadap target dan menandai fitur “terlalu kuat” yang berisiko leakage.  
-Output utama:
-- tabel korelasi,
-- daftar fitur yang disarankan untuk di-drop (bergantung hasil analisis),
-- plot top-k korelasi.
-
----
-
-### Phase 8 — Modeling Split (Train/Test) ✅
-**Tujuan:** membangun dataset ML siap training.  
-Yang dilakukan:
-- Membentuk pool benign berbasis rasio terhadap attack (opsional).
-- Split train/test (berbasis attack, lalu alokasi benign).
-- Kontrol rasio benign di train (mis. 1:1 atau 1:3) agar training efektif.
-- Menyimpan dataset train/test + meta.
-
-Output utama: `exports/modeling/`.
-
----
-
-### Phase 9 — Feature Selection (Opsional)
-**Tujuan:** memilih fitur terbaik untuk baseline model (mengurangi dimensi dan noise).  
-Output: artefak seleksi fitur di `models/phase9/`.
-
-> Catatan penting: Secara default, fase ini menghasilkan daftar fitur/transformasi (artefak), **bukan** file dataset baru yang kolomnya sudah dipangkas, kecuali diekspor secara eksplisit.
-
----
-
-### Phase 10 — Training Baseline Model (Opsional)
-**Tujuan:** melatih model baseline dan menghasilkan ringkasan performa.  
-Output: artefak training dan tabel hasil di `models/phase10/`.
-
----
-
-### Phase 11 — Advanced Evaluation (Opsional)
-**Tujuan:** evaluasi lanjutan (mis. ROC/AUC) dan artefak pendukung.  
-Output: `models/phase11/`.
-
----
-
-### Report — Generate PDF ✅
-**Tujuan:** menggabungkan ringkasan run menjadi satu laporan PDF.  
-Output default:
-- `reports/preprocessing_report_<sample_size>_<run_id>-final.pdf`
-
----
-
-## 7) Cara Menilai Run “Berhasil”
-Checklist non-teknis:
-1. Folder `metrics/` terisi ringkasan fase (minimal phase1–phase8 + report).
-2. `exports/phase1_dataset/` ada dan berisi shard `attacks/` dan `benign/` (untuk mode full).
-3. `exports/modeling/` berisi file train/test + `__meta.json`.
-4. Jika phase9–phase11 aktif: folder `models/phase9`, `models/phase10`, `models/phase11` berisi artefak.
-5. `reports/` berisi PDF final.
-
----
-
-## 8) Batasan & Asumsi
-
-### 8.1 Asumsi label (Target)
-- Label **Target** bergantung pada sinyal **alert** Suricata.
-- Jika ruleset/konfigurasi Suricata berbeda, distribusi label dan “makna attack” dapat berubah.
-
-### 8.2 Risiko data leakage
-- Karena label berasal dari alert, fitur yang “mewakili alert” bisa menjadi leakage.
-- Pipeline menyediakan fase korelasi untuk membantu identifikasi; keputusan final drop-list ada pada peneliti.
-
-### 8.3 Skala besar vs sampel analisis
-- Beberapa fase analitik/visualisasi dapat bekerja pada sample agar performa stabil, sehingga hasilnya bersifat indikatif.
-- Dataset modeling (train/test) tetap dibangun dari staging/pool sesuai konfigurasi.
-
-### 8.4 Generalisasi hasil
-- Model baseline bertujuan untuk pembanding awal, bukan klaim model terbaik.
-- Hasil sangat bergantung pada dataset (periode capture, lingkungan jaringan, ruleset Suricata, dsb.).
-
-### 8.5 Sensitivitas data
-- Log dapat mengandung IP/port/flow identifier yang sensitif.
-- Gunakan pengamanan data (masking, izin akses, kebijakan penyimpanan) sesuai kebutuhan institusi.
-
----
-
-## 9) Privasi & Etika (Saran Praktis)
-Jika dokumen/artefak akan dibagikan (mis. ke pembimbing):
-- pertimbangkan masking IP/port pada contoh data,
-- hindari mengunggah raw JSONL ke repo publik,
-- simpan dataset besar di folder lokal (mis. `data/`) dan pastikan masuk `.gitignore`.
-
----
-
-## 10) Peta Cepat: Output apa untuk kebutuhan apa?
-- **Training ML sekarang** → `exports/modeling/*__train*` dan `exports/modeling/*__testFAIR*`
-- **Resume run besar tanpa baca JSONL lagi** → `exports/phase1_dataset/`
-- **Cek hasil cleaning cepat** → `exports/eve_processed_*` (Phase 5)
-- **Laporan sekali klik** → PDF di `reports/`
-
----
-
-## 11) Lampiran: Metrics yang Umum
-Di `metrics/` biasanya ada (tergantung fase yang diaktifkan):
-- `phase1_summary.json`
-- `phase2_summary.json`
-- `phase3_summary.json`
-- `phase4_summary.json`
-- `phase5_export_summary.json`
-- `phase6_summary.json`
-- `phase7_summary.json`
-- `phase8_modeling_summary.json`
-- `phase8_loaded_paths.json`
-- `phase9_summary.json`
-- `phase10_summary.json`
-- `phase11_summary.json`
-- `report_summary.json`
-- `final_summary.json`
-- (dari runner) `final_summary_main.json`
+Alur pemrosesan terdiri atas:
+
+1. Memeriksa input dan konfigurasi.
+2. Mendefinisikan fitur dasar, formula fitur turunan, serta aturan cleaning.
+3. Membentuk dataset fitur dan label, kemudian membaginya menjadi train/test pada fase 8.
+4. Meninjau korelasi dan menentukan predictor yang boleh digunakan.
+5. Menghasilkan seleksi fitur pada fase 12.
+6. Melatih model dan mengevaluasinya pada fase 13–14 jika diaktifkan.
+7. Mencatat metrik, status, dan laporan.
+
+Setiap aplikasi diproses secara berurutan. Dataset lengkap pertama dibentuk pada fase 8; fase 5–7 terutama menghasilkan definisi, aturan, dan policy.
+
+## Kondisi default
+
+Default run memproses **SSH**, dengan **fase 3–4 nonaktif**. Fase lain, termasuk seleksi fitur, training, dan evaluasi, aktif. Pemilihan aplikasi serta fase dapat diubah melalui konfigurasi.
+
+| Tahap | Default | Dampak |
+| --- | --- | --- |
+| Probing, fase 3 | Nonaktif | Fitur agregat probing tidak disertakan |
+| Label refinement, fase 4 | Nonaktif | Label tidak diubah melalui policy refinement |
+| Seleksi fitur, fase 12 | Aktif | Menghasilkan daftar MI/RFE dan metadata PCA |
+| Training/evaluasi, fase 13–14 | Aktif | Dilanjutkan setelah prasyarat tersedia |
+
+Untuk menghasilkan dataset dan seleksi fitur tanpa training, fase 13–14 dinonaktifkan. Perubahan fase harus mempertimbangkan artefak yang dibutuhkan tahap berikutnya.
+
+## Perbedaan sumber label
+
+### Label dari aturan alert
+
+Dataset lama menjadi dasar mekanisme label pipeline. Label awal dibentuk dari event alert atau bukti alert valid sebagai `Target_alert`. Jika probing dan refinement diaktifkan, policy tambahan diterapkan pada fase 8 untuk menghasilkan `Target_refined`, yaitu label akhir default untuk training.
+
+Pada default saat ini, refinement nonaktif sehingga `Target_refined` mengikuti label dasar alert. Label ini berasal dari aturan operasional pipeline dan tidak sama dengan ground truth independen.
+
+### Label yang sudah tersedia
+
+Jika data telah diberi label saat pengumpulan, mode `existing_labels` membaca label tersebut dari field yang ditentukan. Pipeline menggunakan pemetaan eksplisit ke 0/1 dan tidak menggantinya dengan aturan alert/refinement. Nama `Target_refined` tetap tersedia sebagai alias untuk kompatibilitas.
+
+Sumber label tidak ditentukan hanya berdasarkan asal traffic honeypot. Nama field, arti nilai, dan bukti pelabelan harus sesuai data sebenarnya. Jika label hilang atau tidak dapat dipetakan, pemrosesan berhenti dengan error.
+
+### Hubungan probing dengan fitur
+
+Fase 3 juga menghitung informasi perilaku, seperti jumlah event serta jumlah tujuan IP/port unik pada suatu window. Label yang sudah tersedia tidak otomatis menghilangkan kegunaan fitur tersebut.
+
+Probing dapat diaktifkan untuk memperoleh fitur perilaku sementara refinement tetap nonaktif. Jika fase 3 dinonaktifkan, fitur agregatnya dikeluarkan dari hasil; tahap rekayasa fitur lainnya tetap berjalan.
+
+## Lokasi dan penggunaan hasil
+
+Dengan konfigurasi penyimpanan default:
+
+| Hasil | Lokasi |
+| --- | --- |
+| Dataset hasil preprocessing | `work_test/apps/<app>/outputs/phase8/train.csv` dan `test.csv` |
+| Penjelasan kolom | `phase8/schema.json` dan `feature_roles.json` pada folder output aplikasi |
+| Predictor yang disetujui | `phase11/modeling_features.txt` |
+| Daftar fitur terpilih | `phase12/selected_features.json` dan `feature_sets.json` |
+| Ranking fitur | `phase12/mi_ranking.csv` dan `rfe_ranking.csv` |
+| Ringkasan run | `outputs_test/_run_logs/pipeline_summary.json` |
+| Metrik terpusat | `outputs_test/metrics_json/` |
+| Laporan PDF | `outputs_test/reports/`, jika berhasil dibuat |
+
+`phaseN/` mengacu pada folder `work_test/apps/<app>/outputs/`. Artefak hanya tersedia setelah tahap terkait dijalankan. Path dapat berubah sesuai konfigurasi.
+
+Daftar MI/RFE digunakan untuk memilih kolom dari dataset fase 8. Pipeline tidak membuat CSV terpisah yang sudah dibatasi ke fitur terpilih. PCA memerlukan objek transformasi terlatih dan urutan kolom input; daftar fitur saja tidak cukup.
+
+Dataset ekspor dapat memuat kolom audit dan target. Tidak semua kolom tersebut boleh digunakan sebagai predictor. Sampel visualisasi/korelasi juga tidak menggantikan dataset train/test penuh.
+
+## Interpretasi hasil
+
+- Status, warning, jumlah baris, dan distribusi kelas perlu diperiksa bersama; keberadaan file atau folder saja tidak menjamin run berhasil.
+- Pemilihan fitur menggunakan sampel train. Test digunakan untuk penilaian sesuai implementasi evaluasi dan tidak digunakan untuk memilih fitur pada fase 12.
+- Metrik mencerminkan target dan pembagian data yang digunakan. Hasil terhadap label operasional tidak otomatis membuktikan performa terhadap ground truth independen.
+- Split default memakai kombinasi aplikasi, window waktu, dan source IP. Source IP yang sama masih dapat muncul pada train/test pada window berbeda.
+- Gangguan pembuatan PDF memiliki status tersendiri dan tidak otomatis berarti seluruh pemrosesan dataset gagal.
+
+## Batasan penggunaan
+
+Input utama tetap EVE JSONL per aplikasi. Data tabular atau label pada file terpisah memerlukan penyesuaian. Dukungan mode label telah diuji pada data sintetis; validasi pada dataset aktual tetap diperlukan. Beberapa ringkasan dan bagian laporan lama masih memakai istilah serta statistik berbasis alert.
+
+`audits/` dan `tools/` merupakan utilitas kebutuhan audit dan pemeriksaan hasil; keduanya tidak wajib dijalankan untuk pemrosesan normal.
+
+## Referensi
+
+- [README: konfigurasi dan eksekusi](../README.md)
+- [Overview](overview.md)
+- [Dokumentasi teknis](technical.md)

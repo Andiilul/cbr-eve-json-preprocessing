@@ -1,455 +1,216 @@
-# TECHNICAL_DOC_SOURCE_CODE.md
-# Technical Documentation — Cara Kerja Source Code (JSON Progress Pipeline)
+# Dokumentasi Teknis
 
-Terakhir diperbarui: **1 Maret 2026**  
-Target pembaca: **developer/maintainer repo** (menjelaskan struktur modul, alur eksekusi, dan kontrak artefak).  
-Catatan: Dokumen ini menjelaskan **cara kerja code**; narasi versi skripsi akan dibuat terpisah.
+Dokumen ini menjelaskan implementasi pipeline 14 fase pada `src/main.py`, `src/cbr/config.py`, dan `src/cbr/pipeline.py`. Konfigurasi aktual dari `create_default_large_config()` menjadi acuan perilaku default run.
 
----
+## Komponen
 
-## 1) Ringkasan Sistem (Teknis Singkat)
-Pipeline ini memproses **Suricata EVE JSONL** menjadi:
-- **staging dataset** disk-backed (Parquet shards) untuk data sangat besar,
-- **dataset modeling** (train/test) untuk training ML,
-- **feature selection artifacts**,
-- **baseline training + evaluasi**,
-- serta **laporan PDF**.
+| Modul | Tanggung jawab |
+| --- | --- |
+| `src/main.py` | Preflight, pembuatan konfigurasi, pencetakan pengaturan, pemanggilan pipeline |
+| `src/cbr/config.py` | Dataclass konfigurasi dan factory run |
+| `src/cbr/labeling.py` | Mode label, lookup field, mapping biner, dan status fitur probing |
+| `src/cbr/pipeline.py` | Registry/dispatch fase, eksekusi per aplikasi, status, metrik, arsip, laporan |
+| `src/cbr/feature_policy.py` | Guard predictor untuk label, identifier, alert, dan refinement evidence |
+| `src/cbr/phases/` | Runner fase 1–14 |
+| `src/scripts/` | Utilitas terpisah dan generator PDF |
 
-Desain kunci:
-- **Phase 1** disk-backed untuk menjaga RAM.
-- **Phase 8** membangun train/test dan *menulis full dataset ke disk* namun hanya *mengembalikan sample kecil* untuk langkah lanjutan, agar pipeline stabil.
+Input berupa EVE JSONL per aplikasi. Split raw EVE adalah tahap eksternal.
 
----
+## Entry point dan orkestrasi
 
-## 2) Peta Modul (Source Layout)
-Struktur utama:
+`main()` menjalankan `_preflight(strict=False)`, membuat konfigurasi, menampilkan pengaturan, lalu memanggil `run_pipeline(cfg)`.
 
-- `src/main.py`  
-  Entry point CLI + *one-click defaults* (VSCode Run). Menghasilkan `RunConfig`, memanggil pipeline, dan menulis `metrics/final_summary_main.json`.
+Preflight memeriksa Python minimal 3.10 dan dependency wajib `numpy`, `pandas`, `sklearn`, serta `matplotlib`. Dependency opsional yang hilang ditampilkan sebagai peringatan; kebutuhan paket pada tahap tertentu tetap bergantung pada implementasi fase tersebut.
 
-- `src/cbr/pipeline.py`  
-  Orkestrator pipeline: buat folder artefak, jalankan Phase 1–11 sesuai toggle, simpan ringkasan per fase ke `metrics/`.
+Launcher tidak memproses argumen CLI untuk input, ukuran sampel, atau toggle fase. Pengaturan run dilakukan melalui factory konfigurasi.
 
-- `src/cbr/phases/phase1.py` s/d `phase11_*.py`  
-  Implementasi tiap fase preprocessing/modeling.
+Urutan `run_pipeline()`:
 
-- `src/scripts/generate_pdf/`  
-  Generator PDF report modular (title + section per fase).
+1. Menyiapkan direktori dasar.
+2. Menormalisasi aplikasi dan memvalidasi keberadaan input.
+3. Memanggil `run_app_pipeline()` untuk setiap aplikasi secara berurutan.
+4. Menulis metrik terpusat dan ringkasan run.
+5. Mencoba pembuatan PDF setelah run sukses, jika diizinkan.
 
----
+Urutan per aplikasi:
 
-## 3) Entry Point: `src/main.py`
+1. Menyiapkan direktori dan memilih input langsung atau salinan internal.
+2. Menulis `app_context.json`.
+3. Memeriksa fase 1–14; fase nonaktif menghasilkan status `skipped`.
+4. Mengimpor runner fase aktif, memanggilnya, dan mencatat waktu/status/ringkasan.
+5. Mengarsipkan hasil jika diaktifkan, menulis `app_status.json`, serta menjalankan cleanup sesuai pengaman.
 
-### 3.1 Dependency preflight
-- Wajib: numpy, pandas, tqdm, scikit-learn, matplotlib, reportlab
-- Opsional: psutil, seaborn, xgboost/lightgbm/catboost, pyarrow/fastparquet (khusus jika dipilih engine parquet)
+Exception fase dicatat dan diteruskan; run tidak berlanjut ke aplikasi berikutnya. Setup/validasi sebelum blok penanganan exception dapat berhenti tanpa seluruh log kegagalan. PDF menggunakan subprocess dengan interpreter yang sama; kegagalannya dicatat sebagai status laporan terpisah.
 
-Jika `--strict-deps` aktif, optional deps juga diperlakukan wajib.
+## Default konfigurasi
 
-### 3.2 Default input untuk one-click run
-Jika tidak mengisi `--input-file`, default dipilih dari kandidat berikut (urut):
-1) env `EVE_JSONL`
-2) path hardcoded default (contoh: `D:/fadilul/datas/eve_sample_10000000.jsonl`)
-3) fallback lokal: `data/eve.jsonl` atau `eve.jsonl`
+| Parameter | Nilai factory |
+| --- | --- |
+| `selected_apps` | `["ssh"]` |
+| `phases.phase3`, `phases.phase4` | `False`, `False` |
+| Fase lainnya | `True` |
+| `labeling.mode` | `alert_refinement` |
+| `labeling.input_field` | String kosong; tidak digunakan pada mode default |
+| `labeling.value_map` | `{"0": 0, "1": 1}` |
+| `labeling.include_probing_features` | `True`; efektif hanya jika fase 3 aktif |
+| `split.target_column` | `Target_refined` |
+| `split.strategy` | `group_hash` |
+| `split.train_ratio`, `split.test_ratio` | `0.8`, `0.2` |
+| `split.random_seed` | `42` |
+| `split.group_key_columns` | `app`, `window_start`, `src_ip` |
+| `export.format`, `export.compression` | `csv`, `None` |
+| Copy input, archive-after-app, cleanup | `False` |
 
-Jika file tidak ada, program akan berhenti dengan instruksi perbaikan.
+Default dataclass tidak selalu sama dengan hasil factory. Pengubahan dataclass saja tidak menggantikan argumen yang ditetapkan eksplisit dalam factory.
 
-### 3.3 CLI args penting (default utama)
-- `--artifacts-dir` default: `results/eve_json`
-- `--run-id` default: `eve_json`
-- `--sample-size` default: `800_000_000` (**tag** untuk penamaan output/report)
-- `--phase1-mode` default: `full`  
-  - `full`: Phase 8 membaca Parquet staging (big-run)
-  - `model`: Phase 8 memakai `df_clean` in-memory (dev-run)
-- `--export-mode` default: `sample_csv`
-- `--export-sample-rows` default: `200_000`
-- `--train-ratio` default: `3` (interpretasi internal: train benign per attack = 3.0)
-- `--pool-benign-per-attack` default: `10.0`
-- Phase 1 benign policy:
-  - `--benign-ratio-to-attack` default: `1.2`
-  - `--benign-reservoir-max` default: `0` (uncapped)
-- Parquet:
-  - `--phase1-engine` default: `pyarrow`
-  - `--phase1-compression` default: `snappy`
-- Resume:
-  - default **skip Phase 1 jika shards sudah ada**
-  - `--force-phase1` untuk memaksa rebuild
+## Kontrak label
 
-### 3.4 Snapshot konfigurasi
-Setelah run (berhasil/gagal), main menulis:
-- `results/eve_json/metrics/final_summary_main.json`
+### alert_refinement
 
----
+Fase 8 membentuk label dasar positif dari `event_type=alert` atau bukti alert valid. `Target_alert` menyimpan label dasar tersebut. Jika fase 4 aktif, key refinement diproses dengan guard kebijakan dan batas konversi, kemudian diterapkan pada record tanpa bukti alert positif. Bukti alert positif tidak diturunkan oleh refinement keys.
 
-## 4) Orkestrator: `src/cbr/pipeline.py`
+Hasil akhir ditulis ke `Target_refined` dan alias `Target`. `split.target_column` menentukan target yang digunakan kontrak modeling. Pada default fase 4 nonaktif, `Target_refined` mengikuti label dasar dan tidak menunjukkan adanya refinement.
 
-### 4.1 Folder artefak yang dibuat
-Pipeline selalu membuat folder berikut:
+Mekanisme ini dibangun untuk alur dataset lama yang belum memakai field target siap pakai dari pengumpulan honeypot. Label tersebut merupakan label operasional yang dibentuk pipeline.
+
+### existing_labels
+
+`LabelingConfig` menentukan `input_field` dan `value_map`. Lookup mendukung key langsung dan dotted nested path. Key literal memiliki prioritas terhadap nested path dengan nama sama. Nilai dicocokkan setelah `strip()` dan `casefold()`.
+
+Validasi konfigurasi menolak:
+
+- Mode label tidak dikenal.
+- `input_field` kosong pada `existing_labels`.
+- Mapping kosong, nilai output bukan integer 0/1, atau key mapping yang bertabrakan setelah normalisasi.
+- `existing_labels` dengan fase 4 aktif.
+
+Pembacaan record menolak label yang hilang, null, berupa object/list, atau tidak tercakup mapping. Error menyertakan nomor baris JSONL. Nilai boolean memerlukan mapping string `"true"`/`"false"` yang eksplisit. Label multikelas harus dipetakan sesuai desain eksperimen biner.
+
+Fase 8 mempertahankan `Target_alert` sebagai audit, kemudian menulis label input hasil pemetaan ke `Target` dan `Target_refined`. `label_source="existing_labels"` dan `refinement_reason="not_applied_existing_labels"`. `Target_refined` adalah alias kompatibilitas, bukan hasil refinement.
+
+Target fase 8 dibatasi ke `Target`, `Target_refined`, atau `Target_alert`; mode `existing_labels` menolak `Target_alert` sebagai target. Field label input tambahan tidak diekspor otomatis sebagai predictor.
+
+Metadata sumber label disimpan dalam schema/summary fase 8, konteks aplikasi, dan ringkasan pipeline. Diagnostik mode ini tidak menganggap perbedaan terhadap alert sebagai konversi refinement.
+
+### Batas format
+
+Pembaca label menerima record EVE JSONL, bukan CSV/Parquet atau lookup label eksternal. Label berbasis file, folder, interval waktu, atau flow memerlukan adapter yang ditentukan setelah format input tersedia. Missing label tidak ditangani dengan fallback benign atau fallback alert.
+
+Ekspor ditulis secara streaming. Error pada record dapat meninggalkan train/test parsial; hasil run gagal tidak digunakan sebagai dataset final. Output eksperimen berbeda harus memakai direktori terpisah.
+
+## Probing dan dependensi fitur
+
+`probing_features_enabled(cfg)` memerlukan fase 3 aktif dan `include_probing_features=True`.
+
+- Fase 3 menghitung agregat perilaku dan bukti probing/alert.
+- Fase 4 menghasilkan policy/key label, bukan predictor baru yang boleh dipakai untuk training.
+- Fase 5 mengeluarkan fitur probing dari manifest saat fitur tersebut nonaktif dan menyesuaikan metadata kebutuhan join.
+- Fase 6 membentuk formula fitur turunan; formula saat ini tidak bergantung pada agregat probing.
+- Fase 7 menyusun policy dan kandidat berdasarkan schema fase 5–6 serta hard leakage guards.
+- Fase 8 mengeluarkan kolom probing nonaktif dari schema dan ekspor, serta tidak membaca lookup probing yang dinonaktifkan.
+- Refinement keys tidak dibaca pada `existing_labels` atau ketika fase 4 nonaktif.
+
+Menonaktifkan fase 3 mengubah feature set, tetapi tidak otomatis menggagalkan fase 5–7. Menjalankan fase 3 untuk fitur agregat tidak mengharuskan fase 4 aktif. Artefak fase lain yang digunakan ulang tetap harus berasal dari konfigurasi/run yang konsisten.
+
+## Pemetaan fase
+
+Seluruh path `phaseN/` di bawah relatif terhadap `work_test/apps/<app>/outputs/` pada konfigurasi default.
+
+| Fase | Modul dalam `src/cbr/phases/` | Kontrak utama |
+| --- | --- | --- |
+| 1 | `phase1.py` | Ringkasan awal; memakai summary pra-pipeline jika tersedia |
+| 2 | `phase2_app_filter.py` | Validasi/ringkasan aplikasi |
+| 3 | `phase3_probing_analysis.py` | Agregat probing, alert index, suspicious windows, summary |
+| 4 | `phase4_label_refinement.py` | Policy/key refinement dan diagnostik guard |
+| 5 | `phase5_feature_engineering.py` | `feature_manifest.json`, `base_feature_schema.json`, preview |
+| 6 | `phase6_computed_features.py` | `computed_feature_rules.json`, `computed_feature_schema.json` |
+| 7 | `phase7_cleaning.py` | `cleaning_policy.json`, `leakage_drop_list.json`, `training_feature_list.json` |
+| 8 | `phase8_export_dataset.py` | Train/test, schema, peran kolom, sampel, summary dan manifest |
+| 9 | `phase9_visualization.py` | Visualisasi artefak/sampel |
+| 10 | `phase10_correlation_leakage.py` | Korelasi dan daftar predictor/drop |
+| 11 | `phase11_modeling_split.py` | `modeling_manifest.json`, `modeling_features.txt`, readiness |
+| 12 | `phase12_fs.py` | MI/RFE, feature sets, metadata dan bundle PCA opsional |
+| 13 | `phase13_train.py` | Pelatihan model dan hasil perbandingan |
+| 14 | `phase14_advanced_eval.py` | Evaluasi lanjutan dan ringkasan model |
+
+Beberapa artefak ditulis dengan nama berawalan fase/aplikasi serta alias pendek. Manifest dan summary run menjadi rujukan file aktual.
+
+## Ekstraksi, engineering, dan ekspor
+
+Fase 5 mendefinisikan atribut umum, atribut aplikasi, agregat yang tersedia, label/audit, dan placeholder fitur turunan. Fase 6 mendefinisikan formula untuk rate, ratio, log, encoding, interaksi, serta fitur lain yang diimplementasikan. Fase 7 menghasilkan kebijakan; ketiganya tidak mematerialisasikan dataset penuh.
+
+Fase 8 membaca input aplikasi, mengekstrak fitur dasar, menggabungkan lookup yang diizinkan, menetapkan label, menghitung fitur turunan, menerapkan cleaning, menentukan split, dan menulis hasil secara streaming.
+
+Default ekspor adalah `train.csv` dan `test.csv`. Format JSONL/kompresi mengubah ekstensi aktual. Artefak pendukung meliputi:
+
+- `schema.json`, `feature_roles.json`: kolom dan peran fitur.
+- `export_summary.json`, `split_summary.json`, `manifest.json`: metadata ekspor, label, pembagian data, dan referensi file.
+- `visualization_sample.csv`, `corr_leak_sample.csv`: sampel analisis, bukan dataset lengkap.
+- Ringkasan kelas, missing value, ketersediaan fitur, dan agregat visualisasi.
+
+CSV dapat mempertahankan identifier dan kolom audit untuk traceability. Daftar predictor tidak ditentukan dengan mengambil seluruh kolom CSV.
+
+## Kontrak modeling dan seleksi fitur
+
+Fase 10 mengevaluasi korelasi dan menghasilkan kebijakan predictor. Fase 11 memvalidasi ekspor dan menyusun daftar fitur yang disetujui melalui `modeling_manifest.json` serta `modeling_features.txt`; tidak melakukan pembagian ulang raw.
+
+Hard guards pada `feature_policy.py` mengecualikan target alternatif, identifier, direct alert evidence, dan refinement evidence. Agregat perilaku yang tidak langsung mengandung nilai alert dapat tetap menjadi kandidat, dengan peninjauan sesuai eksperimen.
+
+Fase 12:
+
+1. Membaca kontrak predictor dan sampel train yang dibatasi konfigurasi.
+2. Menyiapkan fitur numerik; nilai nonfinite/missing diisi nol dan kolom konstan dikeluarkan.
+3. Memeriksa cakupan kelas dan predictor yang tersedia.
+4. Menghitung MI, RFE, dan PCA sesuai implementasi.
+5. Menulis ranking, daftar seleksi, metadata, summary, dan manifest.
+
+MI menggunakan mutual information; kegagalannya tidak diganti diam-diam dengan metode ranking lain. RFE memakai estimator random forest dengan fallback importance yang dicatat. PCA menggunakan scaling dan objek transformasi terlatih. Metadata aktual, warning, dan status harus dibaca untuk mengetahui metode yang berhasil dijalankan.
+
+`selected_features.json` memuat key `MI`, `RFE`, `PCA_feature_columns`, serta irisan/gabungan MI–RFE. Feature set MI/RFE memilih kolom asli pada dataset fase 8. PCA memerlukan urutan fitur dan transformasi yang sesuai; `PCA_feature_columns` bukan daftar komponen yang sudah tersedia di CSV.
+
+Bundle `phase12_<app>_pca_scaler.joblib` bersifat opsional. Fase 12 tidak menulis CSV subset MI/RFE atau dataset transformasi PCA. Rekomendasi default yang dicatat source bukan kesimpulan bahwa satu metode selalu unggul.
+
+## Penyimpanan dan status
+
 ```text
-artifacts_dir/
-├─ exports/
-│  ├─ modeling/
-├─ figures/
-├─ metrics/
-├─ models/
-│  ├─ phase9/
-│  ├─ phase10/
-│  └─ phase11/
-├─ phase7/
-├─ reports/
-└─ checkpoints/
+work_test/apps/<app>/outputs/
+├── app_context.json
+├── app_status.json
+├── phase1/
+├── ...
+└── phase14/
+
+outputs_test/
+├── metrics_json/
+├── _run_logs/
+│   ├── pipeline_summary.json
+│   └── pdf_report_status.json
+└── reports/
 ```
 
-### 4.2 Sistem ringkasan (metrics)
-Setiap fase menghasilkan `summary dict` yang disimpan ke `metrics/phaseX_summary.json`.  
-Report juga punya `metrics/report_summary.json`.
+Pengarsipan aplikasi default nonaktif; output detail tetap pada direktori kerja. Cleanup dijaga agar tidak menghapus hasil tanpa arsip yang berhasil. Keberadaan folder fase saja tidak menunjukkan sukses karena direktori disiapkan sebelum eksekusi.
 
-### 4.3 Mode Phase 1
-- Jika `skip_phase1_if_exists=True` dan shards Phase 1 sudah ada → Phase 1 dilewati, pipeline akan *sampling df_p1 dari shards* untuk Phase 2–4.
-- Jika belum ada shards → Phase 1 dijalankan dan menulis shards baru.
+Status, warning, readiness, jumlah kelas, serta daftar fitur aktual perlu diperiksa sebelum menggunakan hasil. Fase 12 dapat menghasilkan artefak berstatus skipped jika prasyarat tidak memadai.
 
-### 4.4 Ketergantungan fase
-- Phase 2–4 membutuhkan `df_p1` (sample kecil) agar aman di RAM.
-- Phase 8 membutuhkan **full dataset** (disk staging atau `df_clean` kalau mode dev).
-- Phase 9 membutuhkan `df_train` dari Phase 8.
-- Phase 10 membutuhkan `df_train`, `df_test`, dan `feature_sets` (Phase 9).
-- Phase 11 membutuhkan `df_train`, `df_test`, `feature_sets`, dan `results_df` (Phase 10).
+## Reproduksibilitas dan validasi
 
----
+Simpan konfigurasi, versi source/dependency, identitas input, sumber label, strategi split, seed, dan identitas run bersama hasil eksperimen. Group hash default memakai aplikasi, window waktu, dan source IP; source IP yang sama dapat muncul pada train/test di window berbeda.
 
-## 5) Phase-by-Phase: Input → Output → Artefak
+Pengujian mode label:
 
-## Phase 1 — `phase1_load_and_label` (HUGE-DATA SAFE)
-**Lokasi:** `src/cbr/phases/phase1.py`  
-**Tujuan:** membaca JSONL besar, membentuk label, dan menulis staging dataset ke disk.
+```powershell
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_label_modes.py -v
+```
 
-**Mekanisme:**
-- PASS 1: hitung total attack/benign dan statistik dasar.
-- PASS 2: tulis **ALL attacks** ke Parquet shards + sampling benign dengan batas:
-  - benign ≤ `benign_ratio_to_attack * attack_total`
-  - dan/atau cap `benign_reservoir_max` (jika >0)
+Tes mencakup default fase, validasi/mapping label, pemeliharaan label input, lookup nonaktif, schema fitur, serta alur sintetis sampai MI/RFE. Validasi pada dataset aktual dan evaluasi kesesuaian label tetap diperlukan. Beberapa bagian laporan/summary awal masih berorientasi alert; untuk `existing_labels`, distribusi target dan metadata fase 8 menjadi acuan.
 
-**Output disk:**
-- `exports/phase1_dataset/attacks/part-*.parquet`
-- `exports/phase1_dataset/benign/part-*.parquet`
+## Audit dan tools
 
-**Output in-memory:**
-- hanya `df_sample` kecil (`return_df_sample`) untuk menjaga Phase 2–4 dan PDF tetap bisa jalan.
+`audits/` dan `tools/` merupakan utilitas kebutuhan audit dan pemeriksaan hasil. Utilitas tersebut tidak dipanggil sebagai tahap wajib `main.py`. Generator PDF otomatis berada di `src/scripts/generate_pdf/` dan terpisah dari `tools/research_figures/`.
 
-**Output metrics:**
-- `metrics/phase1_summary.json`
+## Referensi
 
----
-
-## Phase 2 — `phase2_advanced_feature_engineering`
-**Lokasi:** `src/cbr/phases/phase2.py`  
-**Tujuan:** standardisasi kolom inti + encoding/hashing stabil.
-
-**Inti operasi:**
-- memastikan kolom flow/alert canonical tersedia (`pkts_*`, `bytes_*`, `duration`, `total_*`, `has_alert`, dll.)
-- mengubah kolom kategorikal/teks jadi fitur numerik stabil dengan hashing (`hash_pandas_object`)
-- menjaga beberapa kolom raw untuk visualisasi (`*_raw`)
-
-**Output:**
-- `df_p2` (in-memory)
-- `metrics/phase2_summary.json`
-
----
-
-## Phase 3 — `phase3_computed_features`
-**Lokasi:** `src/cbr/phases/phase3.py`  
-**Tujuan:** menambah fitur turunan (interaction/ratio/normalization) dengan kontrol leakage.
-
-**Inti operasi:**
-- memastikan semua kolom non-raw menjadi numerik (hash jika object)
-- mengecualikan kolom leakage-prone dari pembuatan fitur (default: `has_alert`, `alert_severity`, `alert_category`)
-- menambah interaksi fitur dan fitur statistik/rasio tambahan
-
-**Output:**
-- `df_p3` (in-memory)
-- `metrics/phase3_summary.json`
-
----
-
-## Phase 4 — `phase4_clean_aggressive`
-**Lokasi:** `src/cbr/phases/phase4.py`  
-**Tujuan:** cleaning agresif terhadap NaN/Inf, penyeragaman tipe, dan defensive guard.
-
-**Inti operasi:**
-- numeric: coerce → inf→nan→0
-- string/object: jadikan string dengan default `"unknown"`
-- memastikan `Target` menjadi binary int (0/1)
-
-**Output:**
-- `df_clean` (in-memory)
-- `metrics/phase4_summary.json`
-
----
-
-## Phase 5 — `phase5_export_dataset` (Opsional)
-**Lokasi:** `src/cbr/phases/phase5.py`  
-**Tujuan:** export dataset hasil cleaning untuk inspeksi/sharing.
-
-**Mode:**
-- `none`: skip
-- `sample_csv`: export sample acak/stratified (default)
-- `csv_gz`: export full + gzip
-- `csv`: export full (besar)
-
-**Output disk (contoh):**
-- `exports/eve_processed_<sample_size>_sample<N>.csv` (sample_csv)
-- `exports/eve_processed_<sample_size>.csv.gz` (csv_gz)
-- `exports/eve_processed_<sample_size>.csv` (csv)
-
-**Metrics:**
-- `metrics/phase5_export_summary.json`
-
----
-
-## Phase 6 — `phase6_visualize_phase4` (Opsional)
-**Lokasi:** `src/cbr/phases/phase6.py`  
-**Tujuan:** menghasilkan visualisasi overview dan heatmap korelasi untuk sample.
-
-**Output disk:**
-- `figures/visualization_overview_<tag>_n<...>.png`
-- `figures/correlation_heatmap_<tag>_n<...>.png`
-
-**Metrics:**
-- `metrics/phase6_summary.json`
-
----
-
-## Phase 7 — `phase7_correlation_analysis` (Opsional)
-**Lokasi:** `src/cbr/phases/phase7_corr.py`  
-**Tujuan:** korelasi fitur vs target, sekaligus deteksi indikasi leakage.
-
-**Konsep output ganda:**
-- **ALL**: termasuk kolom leakage (untuk mendeteksi leakage)
-- **NOLEAK**: mengecualikan leakage denylist (untuk insight normal)
-
-**Output disk (utama):**
-- `phase7/corr_df_ALL_<tag>.csv`
-- `phase7/corr_df_NOLEAK_<tag>.csv`
-- `phase7/top_features_correlation_ALL_<tag>.png`
-- `phase7/top_features_correlation_NOLEAK_<tag>.png`
-- `phase7/features_to_drop_<tag>.json`
-- tambahan: `phase7_meta_<tag>.json`, `nan_issues_<tag>.json`, `features_phase7_<tag>.{txt,json}`
-
-**Metrics:**
-- `metrics/phase7_summary.json`
-
----
-
-## Phase 8 — `phase8_build_model_splits` ✅ (Modeling Dataset Final)
-**Lokasi:** `src/cbr/phases/phase8_modeling_split.py`  
-**Tujuan:** membangun dataset train/test untuk ML + menulisnya ke disk.
-
-**Mode input:**
-- `phase1_mode=full` → baca dari `exports/phase1_dataset/` (disk)
-- `phase1_mode=model` → pakai `df_clean` in-memory
-
-**Split & ratio:**
-- attack displit train/test (default 80/20)
-- benign dialokasikan berdasarkan:
-  - `pool_benign_per_attack` (budget benign di pool)
-  - `train_benign_per_attack` (undersampling train)
-  - `test_benign_per_attack` (test “fair” biasanya lebih besar)
-- opsional: `stress_benign_n` untuk dataset benign-only
-
-**Leakage drop (modeling):**
-- drop kolom leakage proxy (mis. `has_alert`, `alert_category`, `alert_severity`, `event_type`, dsb.)
-- jika `phase7/features_to_drop_<tag>.json` ada, akan dipakai sebagai tambahan drop.
-
-**Output disk:**
-- `exports/modeling/model_<tag>_<key>__train.csv(.gz)`
-- `exports/modeling/model_<tag>_<key>__testFAIR.csv(.gz)`
-- `exports/modeling/model_<tag>_<key>__meta.json`
-- opsional:
-  - `__stressBENIGN.csv(.gz)` (jika stress aktif)
-  - `__pool.csv(.gz)` (jika export_pool=True)
-
-**Catatan penting (sharded benign companion):**
-Dalam beberapa kondisi, Phase 8 bisa menulis file `_BENIGN` terpisah lalu pipeline akan **menggabungkan** saat load:
-- `__train_BENIGN...`
-- `__testFAIR_BENIGN...`
-
-Pipeline menangani ini via helper `_ensure_phase8_dfs_from_exports()` dan menyimpan path terpakai ke:
-- `metrics/phase8_loaded_paths.json`
-
-**Metrics:**
-- `metrics/phase8_modeling_summary.json`
-
----
-
-## Phase 9 — `phase9_feature_selection`
-**Lokasi:** `src/cbr/phases/phase9_fs.py`  
-**Tujuan:** seleksi fitur pada **df_train** saja (menghindari leakage dari test).
-
-Metode:
-- Mutual Information (MI) ranking
-- RFE (default estimator: RandomForestClassifier)
-- PCA + StandardScaler (untuk feature-set “pca”)
-
-**Output disk (artefak):**
-- `models/phase9/phase9_mi_ranking_<tag>.csv`
-- `models/phase9/phase9_rfe_ranking_<tag>.csv`
-- `models/phase9/phase9_feature_sets_<tag>.json`
-- `models/phase9/phase9_meta_<tag>.json`
-- `models/phase9/phase9_pca_meta_<tag>.json`
-- opsional (default OFF): `phase9_train_sample_<tag>_n....csv`
-
-**Catatan:**
-Secara default Phase 9 menghasilkan **artefak seleksi fitur**, bukan file dataset train/test baru yang sudah dipangkas kolomnya.
-
-**Metrics:**
-- `metrics/phase9_summary.json`
-
----
-
-## Phase 10 — `phase10_train_and_evaluate`
-**Lokasi:** `src/cbr/phases/phase10_train.py`  
-**Tujuan:** training baseline model + evaluasi (CV + optional holdout).
-
-**Model baseline:**
-- KNN
-- DecisionTree
-- RandomForest
-
-**CPU execution (scikit-learn)**
-
-Phase 10 menggunakan scikit-learn, sehingga baseline training berjalan di CPU (bukan GPU). Performa dipengaruhi oleh:
-
-- Jumlah core/thread CPU,
-
-- Frekuensi (turbo/throttle),
-
-- Konfigurasi paralelisme (n_jobs) dan thread numerik (BLAS/OpenMP).
-
-**CPU yang digunakan (contoh perangkat uji): `13th Gen Intel(R) Core(TM) i9-13900K`**
-
-- **24 cores** dan **32 logical processors** (threads).
-
-- Nilai “Speed” di Task Manager bersifat dinamis (naik saat turbo, turun saat thermal/power limit).
-
-- Karena itu, pipeline menyediakan kontrol untuk menjaga stabilitas suhu dan mencegah CPU throttle saat CV berjalan lama.
-
-**Fitur Stabilitas dan Kontrol Mesin**
-- **Thread limiting (BLAS/OpenMP = 1):** pipeline membatasi thread numerik ke 1 thread untuk menghindari oversubscription (misalnya `n_jobs` tinggi tetapi tiap worker juga membuat banyak thread BLAS/MKL/OpenBLAS). Dengan BLAS/OpenMP diset 1, paralelisme utama dikendalikan oleh n_jobs estimator sehingga pemakaian CPU lebih stabil dan prediktif.
-
-  - Default: blas_thread_limit = 1
-
-  - Dampak: mengurangi lonjakan thread ekstrem, menjaga suhu/CPU throttle lebih terkendali, dan biasanya membuat runtime CV lebih konsisten.
-
-- **Parallelism via `n_jobs` (configurable):**
-
-  - RandomForest memakai `n_jobs` = `rfc_n_jobs` (default: 16) untuk mempercepat training/evaluasi.
-
-  - KNN memakai `n_jobs` = `knn_n_jobs` (default: 20) untuk mempercepat scoring/fit (tergantung implementasi sklearn yang dipakai).
-
-  - Jika mesin terlalu panas / CPU 100% terus-menerus, turunkan `rfc_n_jobs` dan/atau `knn_n_jobs`.
-
-- **Cooldown antar fold**: ada jeda antar fold CV untuk meredam spike resource dan membantu stabilitas (mengurangi risiko throttle/overheat).
-**Output disk:**
-- `models/phase10/results_comparison_<tag>.csv`
-- `models/phase10/feature_importance_rfc_<tag>.csv`
-- `models/phase10/feature_importance_dt_<tag>.csv`
-- `models/phase10/phase10_summary_<tag>.json`
-
-**Metrics:**
-- `metrics/phase10_summary.json`
-
----
-
-## Phase 11 — `phase11_advanced_evaluation`
-**Lokasi:** `src/cbr/phases/phase11_advanced_eval.py`  
-**Tujuan:** evaluasi lanjutan, terutama ROC/AUC dan artefak visual.
-
-**Output disk:**
-- `models/phase11/roc_curves_<tag>.png`
-- `models/phase11/model_performance_comparison_<tag>.png`
-- `models/phase11/confusion_matrix_best_model_<tag>.png`
-- `models/phase11/roc_auc_summary_<tag>.json`
-- `models/phase11/phase11_summary_<tag>.json`
-
-**Metrics:**
-- `metrics/phase11_summary.json`
-
----
-
-## Report — PDF Generation
-**Lokasi:** `src/scripts/generate_pdf/generate_pdf.py` + subfolder builder  
-**Tujuan:** merangkum run dan artefak ke laporan PDF.
-
-**Sumber data report:**
-- `metrics/*.json` via `build_context(artifacts_dir)`
-- file gambar dari `figures/`, `phase7/`, `models/phase11/`, dsb.
-- optional: `df_clean/df_train/df_test/results_df` yang dipass dari pipeline
-
-**Output disk:**
-- default: `reports/preprocessing_report_<sample_size>_<run_id>-final.pdf`
-
-**Metrics:**
-- `metrics/report_summary.json`
-
----
-
-## 6) Kontrak “Dataset Final”
-Jika yang dimaksud **final dataset untuk eksperimen ML**, maka default-nya adalah output Phase 8:
-- `exports/modeling/*__train.csv(.gz)`
-- `exports/modeling/*__testFAIR.csv(.gz)`
-- `exports/modeling/*__meta.json`
-
-Phase 5 hanyalah export “preview/inspection”.  
-Phase 9 adalah artefak seleksi fitur (tidak selalu export dataset baru).
-
----
-
-## 7) Reproducibility
-Hal yang mempengaruhi reproducibility:
-- `cfg.seed` (default 42) untuk sampling/split
-- `sample_size` dipakai sebagai **tag** penamaan artefak
-- snapshot run dari main: `metrics/final_summary_main.json`
-- meta split dari Phase 8: `exports/modeling/*__meta.json`
-
----
-
-## 8) Debugging Cepat (Failure Modes yang umum)
-
-### 8.1 Input file tidak ditemukan
-Gejala: `Input file not found` dari main/pipeline.  
-Solusi: set `--input-file` atau env `EVE_JSONL`.
-
-### 8.2 Train/Test single-class (Phase 9/10 gagal)
-Gejala: Phase 9 error “Target has only one class”.  
-Cek: `metrics/phase8_modeling_summary.json` + `metrics/phase8_loaded_paths.json`  
-Solusi: pastikan ada attack cukup (`model_min_attack_required`), benign sampling benar, dan concat _BENIGN berjalan.
-
-### 8.3 Phase 7 corr kosong
-Cek: `phase7/nan_issues_<tag>.json` dan `phase7/phase7_meta_<tag>.json`  
-Solusi: pastikan sample punya dua kelas, dan cukup kolom numerik.
-
-### 8.4 PDF gagal karena field ctx/summary kosong
-Cek: `metrics/report_summary.json` dan file `metrics/phase*_summary.json`  
-Solusi: pastikan phase summary ada dan formatnya sesuai yang dibaca report builder.
-
----
-
-## 9) Catatan Maintainer: Menambah Fase Baru
-Checklist:
-1. Buat modul `src/cbr/phases/phaseX_*.py` dengan signature yang stabil.
-2. Tambahkan pemanggilan di `src/cbr/pipeline.py`:
-   - jalankan fase
-   - simpan summary ke `metrics/phaseX_summary.json`
-3. Jika perlu masuk PDF:
-   - tambahkan builder di `src/scripts/generate_pdf/` dan panggil di `generate_pdf.py`.
-
-<!-- ---
-
-## 10) Catatan tentang “Export Dataset Setelah Feature Selection”
-Jika kamu ingin “final dataset terolah” setelah Phase 9:
-- MI/RFE → bisa ekspor subset kolom terpilih sebagai `train_FS` dan `test_FS`.
-- PCA → ekspor dataset dalam ruang komponen (`PC1..PCk`) sebagai `train_PCA` dan `test_PCA`.
-
-Ini tidak wajib untuk pipeline berjalan, tetapi membantu:
-- memperjelas definisi “final dataset”,
-- memudahkan eksperimen di luar pipeline (mis. training model lain). -->
+- [README: pengaturan dan referensi script](../README.md)
+- [Overview](overview.md)
+- [Dokumentasi nonteknis](non-technical.md)
+- [Setup Windows](../HOW_TO_RUN.md)
